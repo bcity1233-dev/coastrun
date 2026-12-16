@@ -78,6 +78,10 @@
   .mpnote{margin:0;font-size:12px;color:var(--hot);max-width:340px;text-align:center}
   .mpnote:empty{display:none}
   #menu textarea{width:min(380px,calc(100vw - 40px));box-sizing:border-box;font:11px var(--mono);color:var(--ink);background:var(--panel);border:1px solid rgba(255,255,255,.35);border-radius:4px;padding:6px;resize:none}
+  #mpcode,#mpcin{font:900 38px/1.1 var(--mono);letter-spacing:.18em;text-align:center;color:var(--hot)}
+  #mpcin{width:7.4em;color:var(--ink);background:var(--panel);border:1px solid rgba(255,255,255,.35);border-radius:4px;padding:4px 0 4px .18em;text-transform:uppercase}
+  #mpcodebox{display:flex;flex-direction:column;align-items:center;gap:8px}
+  .mpsmall{display:flex;gap:6px}.mpsmall button{min-width:0!important;padding:5px 10px!important;font-size:12px!important}
   #mpoutbox{display:flex;flex-direction:column;align-items:center;gap:6px}
   .mprow{display:flex;gap:10px;align-items:baseline;font-size:14px}
   .mprow b{font:italic 800 16px var(--mono);color:var(--hot)}
@@ -167,14 +171,17 @@
     </section>
     <section id="mpstart" hidden>
       <h2>Online race</h2>
-      <p class="mpnote">Two players, one road, no server. You swap two short codes in any chat app.</p>
+      <p class="mpnote">Two players, one road. The host gets a 6-letter code and tells it to a friend.</p>
       <button id="mphost" class="big">Host a race</button>
       <button id="mpjoin" class="big">Join a race</button>
+      <div class="mpsmall"><button id="mphostm">Host: long code</button><button id="mpjoinm">Join: long code</button></div>
+      <p class="mpnote">Short codes pass through the free ntfy.sh relay for the handshake only. The race itself goes straight between the two browsers. Long codes need no relay at all.</p>
       <button id="mpback">Back</button>
     </section>
     <section id="mpconn" hidden>
       <h2 id="mpctitle"></h2>
       <p class="mpnote" id="mpstep"></p>
+      <div id="mpcodebox" hidden><b id="mpcode"></b><input id="mpcin" maxlength="6" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="CODE"></div>
       <div id="mpoutbox"><textarea id="mpout" readonly rows="3"></textarea><button id="mpcopy">Copy code</button></div>
       <div id="mpinbox"><textarea id="mpin" rows="3" placeholder="Paste the code here"></textarea></div>
       <button id="mpgo" class="big">Continue</button>
@@ -2871,7 +2878,7 @@ function mpPeer(){
   return pc;
 }
 function mpTeardown(){
-  clearInterval(MP.timer);MP.timer=0;
+  clearInterval(MP.timer);MP.timer=0;clearInterval(MP.poll);clearTimeout(MP.cto);clearTimeout(MP.exp);MP.poll=MP.cto=MP.exp=0;
   try{if(MP.dc){MP.dc.onclose=MP.dc.onmessage=MP.dc.onopen=null;MP.dc.close();}}catch(e){}
   try{if(MP.pc){MP.pc.onconnectionstatechange=null;MP.pc.close();}}catch(e){}
   MP.dc=MP.pc=null;MP.link=false;
@@ -2888,7 +2895,8 @@ function mpAttach(dc){
   dc.onmessage=e=>{MP.lastRx=performance.now();let m;try{m=JSON.parse(e.data);}catch(x){return;}mpMsg(m);};
   dc.onclose=()=>{if(MP.dc===dc)mpLost('Your opponent left.');};
 }
-async function mpStartHost(){
+async function mpStartHostManual(){
+  MP.mode='manual';$('mpcodebox').hidden=true;
   MP.host=true;mpMsgText('');$('mpctitle').textContent='Host a race';
   $('mpstep').textContent='Preparing your invite…';$('mpout').value='';$('mpin').value='';$('mpgo').hidden=true;
   $('mpoutbox').hidden=false;$('mpinbox').hidden=true;mpScreen('mpconn');
@@ -2901,13 +2909,14 @@ async function mpStartHost(){
     MP.step='hostwait';
   }catch(e){mpMsgText('Could not start: '+e.message);}
 }
-function mpStartJoin(){
+function mpStartJoinManual(){
+  MP.mode='manual';$('mpcodebox').hidden=true;
   MP.host=false;MP.step='joinpaste';mpMsgText('');$('mpctitle').textContent='Join a race';
   $('mpstep').textContent='Paste the invite code your friend sent you.';
   $('mpout').value='';$('mpin').value='';$('mpoutbox').hidden=true;$('mpinbox').hidden=false;$('mpgo').hidden=false;$('mpgo').textContent='Create reply code';
   mpScreen('mpconn');
 }
-async function mpGo(){
+async function mpGoManual(){
   mpMsgText('');
   try{
     const text=$('mpin').value.trim();if(!text){mpMsgText('Paste the code first.');return;}
@@ -2942,10 +2951,73 @@ function mpClose(){ // back to single player: leave nothing behind
   Object.assign(MP,{on:false,seed:null,phase:'off',op:null,view:null,leader:null,gapInfo:null,ready:false,opReady:false,opCar:null,lost:false});
   ghost.g.visible=false;gate.visible=false;
   $('game').classList.remove('mp');$('mphud').hidden=true;$('mpcd').hidden=true;
-  $('mpstart').querySelector('.mpnote').textContent='Two players, one road, no server. You swap two short codes in any chat app.';
+  $('mpstart').querySelector('.mpnote').textContent='Two players, one road. The host gets a 6-letter code and tells it to a friend.';
 }
 
 addEventListener('pagehide',()=>{if(MP.link)mpSend({t:'bye'});});
+
+// --- short codes: a 6-letter room code, with the two handshake messages passed through the free ntfy.sh relay ---
+// The relay only carries the handshake (valid for 10 minutes); the race itself is still direct browser to browser.
+const RELAY='https://ntfy.sh/',CODE_CH='ABCDEFGHJKMNPQRSTUVWXYZ23456789',CODE_MIN=10;
+const relayGet=async t=>{
+  const r=await fetch(RELAY+t+'/json?poll=1&since='+CODE_MIN+'m',{cache:'no-store'});if(!r.ok)throw new Error('relay '+r.status);
+  return (await r.text()).split('\n').filter(Boolean).map(l=>{try{return JSON.parse(l);}catch(e){return null;}}).filter(m=>m&&m.event==='message').map(m=>m.message);
+};
+const relayPut=async(t,msg)=>{const r=await fetch(RELAY+t,{method:'POST',body:msg});if(!r.ok)throw new Error('relay '+r.status);};
+const topicOf=c=>'coastrun-'+c;
+function mpShortUI(host){
+  MP.mode='short';MP.host=host;mpMsgText('');
+  $('mpctitle').textContent=host?'Host a race':'Join a race';
+  $('mpoutbox').hidden=$('mpinbox').hidden=true;$('mpcodebox').hidden=false;
+  $('mpcode').hidden=!host;$('mpcin').hidden=host;$('mpgo').hidden=host;$('mpgo').textContent='Join';$('mpgo').disabled=false;
+  $('mpcode').textContent='······';$('mpcin').value='';
+  mpScreen('mpconn');
+}
+async function mpHostShort(){
+  mpShortUI(true);$('mpstep').textContent='Preparing a code…';
+  let code='';for(let i=0;i<6;i++)code+=CODE_CH[Math.random()*CODE_CH.length|0];
+  MP.code=code;MP.step='hostwait';
+  try{
+    const pc=mpPeer();mpAttach(pc.createDataChannel('race'));
+    await pc.setLocalDescription(await pc.createOffer());await iceDone(pc);
+    await relayPut(topicOf(code),'O.'+await pack({s:pc.localDescription.sdp}));
+    $('mpcode').textContent=code;
+    $('mpstep').textContent='Tell your friend this code. It works for '+CODE_MIN+' minutes. Keep this screen open until they join.';
+    MP.exp=setTimeout(()=>{if(MP.step==='hostwait'){clearInterval(MP.poll);MP.step='';$('mpcode').textContent='······';$('mpstep').textContent='That code expired. Go back and host again for a new one.';}},CODE_MIN*60000);
+    MP.poll=setInterval(mpPollAnswer,5000);
+  }catch(e){mpMsgText('Could not reach the code relay ('+(e.message||e)+'). Use "Long codes" instead.');}
+}
+async function mpPollAnswer(){
+  if(MP.step!=='hostwait'||MP.polling)return;
+  MP.polling=true;
+  try{
+    const a=(await relayGet(topicOf(MP.code))).reverse().find(m=>m.startsWith('A.'));
+    if(a&&MP.step==='hostwait'){
+      MP.step='hostgot';clearInterval(MP.poll);clearTimeout(MP.exp);
+      const o=await unpack(a.slice(2));await MP.pc.setRemoteDescription({type:'answer',sdp:o.s});
+      $('mpstep').textContent='Friend found, connecting…';
+    }
+  }catch(e){}
+  MP.polling=false;
+}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)mpPollAnswer();}); // coming back from the chat app: check straight away
+function mpJoinShortStart(){mpShortUI(false);$('mpstep').textContent='Type the 6-letter code your friend gave you.';}
+async function mpJoinShortGo(){
+  const code=$('mpcin').value.trim().toUpperCase();
+  if(!/^[A-Z2-9]{6}$/.test(code)){mpMsgText('The code is 6 letters and digits.');return;}
+  $('mpgo').disabled=true;mpMsgText('Looking for the race…');
+  try{
+    const off=(await relayGet(topicOf(code))).reverse().find(m=>m.startsWith('O.'));
+    if(!off){mpMsgText('No race found for that code. It may have expired, or been typed wrong.');$('mpgo').disabled=false;return;}
+    const o=await unpack(off.slice(2)),pc=mpPeer();pc.ondatachannel=e=>mpAttach(e.channel);
+    await pc.setRemoteDescription({type:'offer',sdp:o.s});
+    await pc.setLocalDescription(await pc.createAnswer());await iceDone(pc);
+    await relayPut(topicOf(code),'A.'+await pack({s:pc.localDescription.sdp}));
+    mpMsgText('Joining…');
+    MP.cto=setTimeout(()=>{if(!MP.link&&MP.pc===pc){mpMsgText('Could not connect. Ask the host for a new code.');$('mpgo').disabled=false;}},25000);
+  }catch(e){mpMsgText('Could not join ('+(e.message||e)+').');$('mpgo').disabled=false;}
+}
+
 // --- messages ---
 function mpMsg(m){
   switch(m.t){
@@ -3055,12 +3127,14 @@ function mpBack(){ // Escape / controller Back inside the online screens
 }
 $('mpb').onclick=()=>{
   if(!window.RTCPeerConnection){toast('This browser has no WebRTC');return;}
-  mpClose();$('mpstart').querySelector('.mpnote').textContent='Two players, one road, no server. You swap two short codes in any chat app.';screenTo('mpstart');
+  mpClose();$('mpstart').querySelector('.mpnote').textContent='Two players, one road. The host gets a 6-letter code and tells it to a friend.';screenTo('mpstart');
 };
 $('mpback').onclick=()=>screenTo('main');
-$('mphost').onclick=mpStartHost;
-$('mpjoin').onclick=mpStartJoin;
-$('mpgo').onclick=mpGo;
+$('mphost').onclick=mpHostShort;
+$('mpjoin').onclick=mpJoinShortStart;
+$('mphostm').onclick=mpStartHostManual;
+$('mpjoinm').onclick=mpStartJoinManual;
+$('mpgo').onclick=()=>MP.mode==='short'?mpJoinShortGo():mpGoManual();
 $('mpcancel').onclick=()=>{mpClose();screenTo('mpstart');};
 $('mpcopy').onclick=async()=>{
   const t=$('mpout').value;if(!t)return;
