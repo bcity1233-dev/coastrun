@@ -615,7 +615,7 @@ function growRaw(){
   if(i>=g.nextCross){
     const past=(i-30)%BIOME_LEN, id=biomeAt(i+30).id;
     if(!g.wide&&clearOfMarks&&i>g.sharpEnd+25&&i+45<g.nextSharp&&past>70&&past<BIOME_LEN-150&&Math.abs(g.k)<.004&&!g.after){
-      crosses.push({at:i,light:rnd()<(id==='city'?.92:id==='town'?.7:.5),off:rnd()*18,id,lamp:null});
+      const lt=rnd()<(id==='city'?.92:id==='town'?.7:.5);crosses.push({at:i,light:lt,t:!lt&&rnd()<.5?(rnd()<.5?-1:1):0,hk:rnd()<.5,off:rnd()*18,id,lamp:null}); // t: a T-junction, with the street on that side only
       g.nextCross=i+(id==='city'?between(150,280):id==='town'?between(700,1100):between(1500,2500))|0;
       g.nextWide=Math.max(g.nextWide,i+100);g.nextMark=Math.max(g.nextMark,i+80);
     }else g.nextCross=i+12;
@@ -878,6 +878,11 @@ const MESA=C(0xb5693a),MESA2=C(0xd0865a);
 
 // ---------- landmarks ----------
 const marks=[], crosses=[]; // landmarks, and cross streets (some with traffic lights)
+// a T-junction never puts its street into a hillside; and a street that does meet a hill is either cut into it or ends at a tunnel
+const crossT=c=>{if(biomeAt(c.at).id==='coast')return c.t=-1; // the sea is on the right
+  if(c.t<0&&hillOf(c.at)>.5)c.t=1;return c.t;};
+const crossCut=c=>crossT(c)!==1&&hillOf(c.at)>.5;
+const cutAt=i=>crosses.some(c=>i>=c.at-4&&i<=c.at+4&&crossCut(c));
 const KINDS={city:['tunnel','arch'],town:['arch','castle','tunnel'],plain:['castle','arch','tunnel'],forest:['bigtree','bigtree','tunnel','castle'],
   coast:['arch','tunnel','castle'],mountain:['waterfall','tunnel','waterfall','arch'],snow:['tunnel','arch','arch'],desert:['arch','castle','tunnel']};
 const SPAN={tunnel:90,bigtree:16,arch:4,castle:2,waterfall:2}; // length in road samples
@@ -1067,12 +1072,13 @@ function buildCross(c,out){
   const A=c.at,W=3,cs=T(A),cfx=Math.sin(cs.h),cfz=Math.cos(cs.h),bio=biomeAt(A);
   // the land beside a high road is the floor, just under the lowest road in view, so the street levels out there instead of diving to sea level underneath it
   let lo=cs.p.y;for(let j=Math.max(base,A-30);j<Math.min(base+road.length-1,A+AHEAD*CH);j+=12)lo=Math.min(lo,T(j).p.y);
-  const yt=Math.max(-.6,lo-1.2+.12);c.yt=yt;
+  let yt=Math.max(-.6,lo-1.2+.12);const yt0=yt;c.yt=yt;
   const pp=(o,a,dy=0)=>[cs.p.x+cs.rx*o+cfx*a,crossY(cs,o,a,yt)+dy,cs.p.z+cs.rz*o+cfz*a];
-  const stops=[HW-.2,HW+7,HW+35,CEND],hw=W*DS,up=hillOf(A)>.5;
+  const stops=[HW-.2,HW+7,HW+35,CEND],hw=W*DS,up=hillOf(A)>.5,cut=crossCut(c);c.built=true;
   const R=mulberry(A*7919+3);
-  for(const sd of [-1,1]){
-    const lim=sd<0&&up?HW+14:CEND; // against a hillside the street goes straight into a tunnel
+  for(const sd of crossT(c)?[crossT(c)]:[-1,1]){
+    const hillSide=sd<0&&up;yt=hillSide?cs.p.y:yt0; // into a hill the street stays level
+    const lim=hillSide?HW+35:CEND; // against a hillside the street runs in a cutting and ends at a tunnel
     const st=stops.filter(o=>o<lim);st.push(lim);
     for(let k=0;k<st.length-1;k++){
       for(const a of [-hw,hw]){const d0=Math.max(.5,Math.min(9,crossY(cs,st[k],a,yt)-(yt-1.2))),d1=Math.max(.5,Math.min(9,crossY(cs,st[k+1],a,yt)-(yt-1.2)));
@@ -1084,7 +1090,7 @@ function buildCross(c,out){
     // the line cross traffic stops at, on its own side of the street
     out.flat.quad([pp(sd*(HW+3.1),0,.06),pp(sd*(HW+3.1),sd*hw*.95,.06),pp(sd*(HW+3.6),0,.06),pp(sd*(HW+3.6),sd*hw*.95,.06)],noUV,paintLine);
     // and what closes the street off at its far end
-    const kinds=CROSS_ENDS[bio.id]||CROSS_ENDS.plain,kind=lim<CEND?'tunnel':kinds[R()*kinds.length|0];
+    const kinds=CROSS_ENDS[bio.id]||CROSS_ENDS.plain,kind=hillSide?'tunnel':kinds[R()*kinds.length|0];
     const E=makeEnds(out,-.55,bio,A*3+(sd>0?1:0),W),len=lim-HW;
     const P={segs:[[cs.p.x+cs.rx*sd*HW,cs.p.z+cs.rz*sd*HW,cs.rx*sd,cs.rz*sd,len,1]],info:{}};
     if(lim<CEND){P.segs[0][4]=len;}
@@ -1138,7 +1144,9 @@ function buildChunk(n){
       const e=extra(s,side),f=extra(next,side);
       const jm=jMask(i),jn=jMask(i+1),hl=side===-1?hillOf(i)*jm:0,hn=side===-1?hillOf(i+1)*jn:0,up=hl>.5||hn>.5;
       const l0=innerLim(i,side),l1=innerLim(i+1,side),b0=Math.min(HW+35+e,l0),b1=Math.min(HW+35+f,l1);
-      if(!cov)flat.quad([P(i,side*(HW+7+e)),P(i,side*b0,up?s.p.y+hl:-.6),P(i+1,side*(HW+7+f)),P(i+1,side*b1,up?next.p.y+hn:-.6)],noUV,bank);
+      const c0=up&&side===-1&&cutAt(i),c1=up&&side===-1&&cutAt(i+1); // a cutting: the hillside is carved away where a street runs into it
+      if(!cov)flat.quad([P(i,side*(HW+7+e)),P(i,side*b0,up?s.p.y+(c0?0:hl):-.6),P(i+1,side*(HW+7+f)),P(i+1,side*b1,up?next.p.y+(c1?0:hn):-.6)],noUV,bank);
+      if(!cov&&c0&&c1)flat.quad([P(i,side*b0,s.p.y),P(i,side*b0,s.p.y+hl),P(i+1,side*b0,next.p.y),P(i+1,side*b1,next.p.y+hn)],noUV,dim(bank,.8)); // the cliff at the end of the cutting
       if(!cov&&(i&1)===0&&(up||AMP[biome.id]>0)){ // rolling country beyond the bank, in 4 m steps
         const A=outerRows(i,side,up,biome.id),B=outerRows(i+2,side,up,biome.id),bc=col(up?(biome.top||biome.bank):biome.ground),base=up?s.p.y+hl:-.6;
         for(let k=0;k<A.length-1;k++){
@@ -1499,10 +1507,6 @@ function carDetails(k,s,a,b,r0,r1,zm){
   IN.push([bx(W(r1)*1.3,.09,.2,0,yb+.07,r1-.1),0x1c1d22]);
   const sw=new THREE.TorusGeometry(.15,.018,5,12);sw.rotateX(-1.1);sw.translate(.4,yb+.3,r1-.35);IN.push([sw,0x101114]);
   part(merged(IN),trafficMat);
-  // dark liners so the wheel arches look deep
-  const ARC=[];
-  for(const x of [-.82,.82])for(const z of [-1.35,1.35]){const g=new THREE.CylinderGeometry(.55,.55,.46,18,1,true,Math.PI,Math.PI);g.rotateZ(Math.PI/2);g.translate(x,.45,z);ARC.push([g,0x07080a]);}
-  part(merged(ARC),trafficMat);
 }
 function buildCar(id){
   for(const q of parts){body.remove(q.m);q.m.geometry.dispose();}
@@ -2430,12 +2434,28 @@ function runCross(dt){
   xt+=dt;if(!TRAFFIC)return;
   for(const c of xcars){
     const cr=c.cr;if(!cr)continue;
+    if(c.mode==='tin'||c.mode==='turn'||c.mode==='on'){ // a car from a T-junction's street pulls out onto the main road
+      if(cr.at<base||(c.mode!=='on'&&cr.at<S.idx-30)){c.cr=null;continue;}
+      if(c.mode==='tin'){c.speed=Math.min(13,c.speed+4*dt);c.u+=c.dir*c.speed*dt;if(Math.abs(c.u)<=HW+3){c.mode='turn';c.ph=0;c.speed=Math.max(8,c.speed*.7);}}
+      else if(c.mode==='turn'){c.ph+=dt*c.speed/8.6;if(c.ph>=1){c.mode='on';c.al=5.5;}}
+      else{c.speed=Math.min(24,c.speed+5*dt);c.al+=c.speed*dt;if(cr.at+c.al/DS<S.idx-12||c.al>520||cr.at+c.al/DS>me_max()+40){c.cr=null;if(cr.cd)cr.cd[0]=4+rnd()*6;}}
+      continue;
+    }
     if(cr.at<S.idx-30||cr.at<base||cr.at>me_max()+40){c.cr=null;continue;}
     if(c.mode==='wait'){c.speed=0;if(crossState(cr)==='red'){c.delay-=dt;if(c.delay<=0)c.mode='go';}}
     else{c.speed=Math.min(15,c.speed+4*dt);c.u+=c.dir*c.speed*dt;if(Math.abs(c.u)>HW+66){c.cr=null;if(cr.cd)cr.cd[c.spot]=1.5+rnd()*3.5;}}
   }
   // Every lit crossing ahead has a queue on each side. While the main road is on red they all pull out, and a
   // steady trickle arrives from the far end for the first part of the red; nothing is launched late enough to still be crossing at green.
+  for(const cr of crosses){ // T-junctions: now and then a car turns out in front of the player
+    if(cr.light||!cr.built||!crossT(cr))continue;
+    const d=(cr.at-S.idx)*DS;if(d<260||d>430)continue;
+    if(!cr.cd)cr.cd=[2];
+    if(cr.cd[0]>0){cr.cd[0]-=dt;continue;}
+    if(xcars.some(c=>c.cr===cr))continue;
+    const free=xcars.find(c=>!c.cr);if(!free)break;
+    Object.assign(free,{cr,spot:0,dir:-cr.t,mode:'tin',speed:12,u:cr.t*(HW+60),delay:0,counted:true,al:0,ph:0});cr.cd[0]=5+rnd()*8;
+  }
   for(const cr of crosses){
     if(!cr.light)continue;
     const d=(cr.at-S.idx)*DS;if(d<60||d>400)continue;
@@ -2458,6 +2478,21 @@ function runCross(dt){
 function placeXCars(){
   for(const c of xcars){
     c.g.visible=!!c.cr;if(!c.cr)continue;
+    if(c.mode==='turn'||c.mode==='on'){
+      const R=5.5,t=c.cr.t,turn=c.mode==='turn',phi=turn?Math.min(1,c.ph)*Math.PI/2:Math.PI/2;
+      const lat=t*(HW+3-R*Math.sin(phi)),al=turn?R-R*Math.cos(phi):0;
+      let px,py,pz,rx,rz,fx,fz;
+      if(turn){const s2=T(c.cr.at);px=s2.p.x+Math.sin(s2.h)*al;py=s2.p.y;pz=s2.p.z+Math.cos(s2.h)*al;rx=s2.rx;rz=s2.rz;fx=Math.sin(s2.h);fz=Math.cos(s2.h);}
+      else{ // between two road samples, not snapped to the nearer one, so the car glides instead of stepping
+        const f=Math.max(base,c.cr.at+c.al/DS),i0=Math.floor(f),k=f-i0,a0=T(i0),a1=T(i0+1);
+        px=a0.p.x+(a1.p.x-a0.p.x)*k;py=a0.p.y+(a1.p.y-a0.p.y)*k;pz=a0.p.z+(a1.p.z-a0.p.z)*k;
+        rx=a0.rx+(a1.rx-a0.rx)*k;rz=a0.rz+(a1.rz-a0.rz)*k;const rl=Math.hypot(rx,rz)||1;rx/=rl;rz/=rl;fx=rz;fz=-rx; // forward is the right vector turned a quarter
+      }
+      const dl=turn?-t*Math.cos(phi):0,da=turn?Math.sin(phi):1;
+      c.g.position.set(px+rx*lat,py,pz+rz*lat);
+      c.g.rotation.set(0,Math.atan2(rx*dl+fx*da,rz*dl+fz*da),0);
+      continue;
+    }
     const s=T(c.cr.at),v=-c.dir*1.8;
     c.g.position.set(s.p.x+s.rx*c.u+Math.sin(s.h)*v,crossY(s,c.u,v,c.yt===undefined?-.6:c.yt)+.0,s.p.z+s.rz*c.u+Math.cos(s.h)*v);
     c.g.rotation.set(0,Math.atan2(s.rx*c.dir,s.rz*c.dir),0);
@@ -3375,9 +3410,10 @@ function resize(){
   const w=$('game').clientWidth,h=$('game').clientHeight;
   if(PHONE){
     // the canvas stays near native size; the scene is drawn into a smaller target and stretched back with a sharpen pass
-    renderer.setPixelRatio(Math.min(devicePixelRatio,1.5));
+    const cap=[1,1.5,2.2][GFX.res]; // the screen's own pixel ratio is usually 2.5 or more; this setting decides how much of it is used
+    renderer.setPixelRatio(Math.min(devicePixelRatio,cap));
     renderer.setSize(w,h,false);
-    const r=Math.min(devicePixelRatio,2,Math.sqrt(BUDGET/(w*h)))*scale*RESM[GFX.res];
+    const r=Math.min(devicePixelRatio,cap,Math.sqrt(BUDGET/(w*h)))*scale;
     rt.setSize(Math.max(64,Math.round(w*r)),Math.max(64,Math.round(h*r)));
     upMat.uniforms.px.value.set(1/rt.width,1/rt.height);
   }else{
@@ -4326,7 +4362,9 @@ function frame(now){
   if(gap<250){frames++;spent+=gap;} // ignore pauses such as a hidden tab
   if(spent>1000){
     const fps=frames*1000/spent;frames=0;spent=0;since++;
-    if(fps<50&&scale>.55&&since>1){scale=Math.max(.55,scale-.15);since=0;resize();}
+    const SCF=[.55,.7,.9][GFX.res]; // the automatic downscaling may not undo the chosen resolution
+    if(scale<SCF){scale=SCF;resize();}
+    if(fps<50&&scale>SCF&&since>1){scale=Math.max(SCF,scale-.15);since=0;resize();}
     else if(fps>57&&scale<1&&since>6){scale=Math.min(1,scale+.15);since=0;resize();}
     const i=renderer.info.render,c=renderer.domElement;
     $('perf').textContent=Math.round(fps)+' fps | '+c.width+'x'+c.height+' | '+i.calls+' draws | '+(i.triangles/1000).toFixed(1)+'k tris';
@@ -4389,10 +4427,12 @@ function frame(now){
   let [back,up]=[[8,3.2],[12,4.8],[-.4,1.6],[-.4,1.6]][camMode];
   S.wide+=((cop.on&&!inMenu?1:0)-S.wide)*Math.min(1,dt*2);
   if(camMode<2){back+=(17-back)*S.wide;up+=(6.6-up)*S.wide;}
+  const tallV=camMode<2&&camera.aspect<1?Math.min(1,(1-camera.aspect)*1.6):0; // portrait: a little higher and tilted down, so the cars ahead show
+  up+=1.7*tallV;back+=.8*tallV;
   const ch=camMode===2?S.h-S.slip:S.camH, fx=Math.sin(ch), fz=Math.cos(ch);
   const sl=s.slope*rel;
   camera.position.set(S.x-fx*back,S.y+up-sl*back,S.z-fz*back);
-  camera.lookAt(S.x+fx*10,S.y+1.2+sl*10,S.z+fz*10);
+  camera.lookAt(S.x+fx*(10-2*tallV),S.y+1.2-.5*tallV+sl*10,S.z+fz*(10-2*tallV));
   if(inMenu){ // slow orbit around the car behind the menu
     const t=now/4000;
     camera.position.set(S.x+Math.sin(t)*9,S.y+3,S.z+Math.cos(t)*9);camera.lookAt(S.x,S.y+.8,S.z);
@@ -4424,7 +4464,9 @@ function frame(now){
     if(!GFX.anim){camera.position.x+=(Math.random()-.5)*S.shake*.5;camera.position.y+=(Math.random()-.5)*S.shake*.5;}
     S.shake=Math.max(0,S.shake-dt*3);
   }
-  camera.fov=(inside?70:65)+14*(S.v/VMAX)**2;
+  // the field of view is vertical, so a tall screen sees very little to the sides: keep the horizontal view from collapsing
+  const baseFov=(inside?70:65)+14*(S.v/VMAX)**2,needFov=2*Math.atan(Math.tan(31*Math.PI/180)/camera.aspect)*180/Math.PI;
+  camera.fov=Math.max(baseFov,Math.min(98,needFov+14*(S.v/VMAX)**2));
   if(inside){const w=$('game').clientWidth,h=$('game').clientHeight;camera.setViewOffset(w,h,0,h*horizon,w,h);}
   else if(camera.view&&camera.view.enabled)camera.clearViewOffset();
   camera.updateProjectionMatrix();
@@ -4478,6 +4520,6 @@ const gtog=(id,k)=>{$(id).onclick=()=>{GFX[k]=GFX[k]?0:1;applyGfx();};};
 gcyc('ggrass','grass');gcyc('gres','res');gcyc('gdraw','draw');gtog('grefl','refl');gtog('glight','light');gtog('gpart','part');gtog('ganim','anim');
 $('gfxb').onclick=()=>screenTo('gfx');$('gback').onclick=()=>screenTo('settings');$('setb').onclick=()=>screenTo('settings');$('sback').onclick=()=>screenTo('main');
 useCar(CARS[0]);reset();applyGfx();openMenu();requestAnimationFrame(frame);
-window.__game={crosses,scene,dbgOn:()=>{DBG=[];return DBG;},dbgOff:()=>{const d=DBG;DBG=null;return d;},setForce:v=>{forceBiome=v;},camera,renderer,TA,CIRCUITS,designCircuit,taBegin,junctions,CIRC:()=>CIRC,AI,aiTick,aiStart,aiBegin,AIS,base:()=>base,me_max,stream,bioN,biomeAt,MP,mpProg,makeCar,TYPES,paintMat,useCar,crosses,xcars,sigs,setXT:v=>{xt=v;},xtGet:()=>xt,sharps,makeBand,STEP,SONG_LEN,tilt,marks,sound,S,T,cop,features,onDamage,startEnd,tyre,wrench,finish,dmg,dent,camera,traffic,weather,road};
+window.__game={hillOf,crosses,scene,dbgOn:()=>{DBG=[];return DBG;},dbgOff:()=>{const d=DBG;DBG=null;return d;},setForce:v=>{forceBiome=v;},camera,renderer,TA,CIRCUITS,designCircuit,taBegin,junctions,CIRC:()=>CIRC,AI,aiTick,aiStart,aiBegin,AIS,base:()=>base,me_max,stream,bioN,biomeAt,MP,mpProg,makeCar,TYPES,paintMat,useCar,crosses,xcars,sigs,setXT:v=>{xt=v;},xtGet:()=>xt,sharps,makeBand,STEP,SONG_LEN,tilt,marks,sound,S,T,cop,features,onDamage,startEnd,tyre,wrench,finish,dmg,dent,camera,traffic,weather,road};
 })();
 </script>
